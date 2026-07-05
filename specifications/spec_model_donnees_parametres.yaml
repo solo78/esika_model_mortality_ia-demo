@@ -1,0 +1,247 @@
+# Annexe machine-readable de spec_model.md — sections 2 (données) et 3 (paramètres)
+# Modèle : tables de mortalité prospectives par ajustement à une table de référence
+# Source : mémoire S. Wertel, DUAS 2015
+
+meta:
+  modele: "Construction de tables de mortalite prospectives par ajustement (SMR / Logit / Derive)"
+  perimetre:
+    regime: "retraite complementaire en points, non-salaries, repartition"
+    populations: ["actifs_cotisants", "allocataires_directs", "reversataires"]
+    sexes: ["M", "F"]  # une table par sexe
+    plage_age_ajustement: [40, 85]
+    plage_age_table_finale: [30, 130]
+    annees_observation_actifs: [2007, 2011]
+    annees_observation_allocataires: [2003, 2012]
+    annees_positionnement: [2007, 2011]   # intersection donnees / table de reference
+    annees_table_finale: [2007, 2060]
+
+donnees_entree:
+
+  individuelles:
+    actifs_cotisants:
+      granularite: "1 enregistrement par individu et par annee d'observation (fichier annuel)"
+      annees: [2007, 2011]
+      champs:
+        - {nom: id, type: string, role: identifiant_crypte, contrainte: "unique apres dedoublonnage"}
+        - {nom: date_deces, type: date, nullable: true}
+        - {nom: annee_observation, type: int, contrainte: "2007-2011"}
+        - {nom: date_naissance, type: date, contrainte: "age dans [15;70] sinon anomalie"}
+        - {nom: sexe, type: int, valeurs: [1, 2], imputation_si_manquant: 1}
+        - {nom: date_installation, type: date}
+        - {nom: categorie, type: code, valeurs: ["chef"]}
+        - {nom: statut, type: code, valeurs: ["cotisant"]}
+        - {nom: departement, type: code, utilise_par_modele: false}
+        - {nom: metier, type: code, utilise_par_modele: false}
+        - {nom: assiette_brute, type: float, unite: EUR, utilise_par_modele: false}
+    allocataires:
+      granularite: "1 enregistrement par individu et par annee (fichiers retraites directs + reversataires fusionnes)"
+      annees: [2003, 2012]
+      champs:
+        - {nom: id, type: string, role: identifiant_crypte, contrainte: "1 seule observation pour droits mixtes"}
+        - {nom: date_deces, type: date, nullable: true}
+        - {nom: annee_observation, type: int, contrainte: "2003-2012"}
+        - {nom: date_naissance, type: date, contrainte: "age dans [50;110] sinon anomalie"}
+        - {nom: sexe, type: int, valeurs: [1, 2], imputation_si_manquant: 1}
+        - {nom: departement, type: code, utilise_par_modele: false}
+        - {nom: date_entree_jouissance, type: date, alias: DATE_EJ}
+        - {nom: nb_points, type: float, note: "non renseigne en 2003; non utilise par le modele", utilise_par_modele: false}
+        - {nom: categorie, type: code, valeurs: [CE, CJT, AF, VF]}
+        - {nom: statut, type: code, valeurs: [DP, DR]}
+        - {nom: motif_sortie, type: code, valeurs: [deces, neant]}
+
+  agregees:  # entrees effectives du coeur de calcul, indexees [sexe][age, annee]
+    - nom: L
+      description: "effectif vivant d'age x au 01/01 de l'annee t"
+      format: matrice
+      dimensions: [ages_observes, annees_observation]
+      unite: tetes
+      contraintes: ["entier >= 0"]
+    - nom: D
+      description: "nombre de deces a l'age x durant l'annee t"
+      format: matrice
+      dimensions: [ages_observes, annees_observation]
+      unite: tetes
+      contraintes: ["entier >= 0", "D <= L"]
+    - nom: E
+      description: "exposition au risque (personnes-annees), estimateur actuariel: E = n + (tr - c)/2 = (n_t + n_{t+1} + d)/2"
+      format: matrice
+      dimensions: [ages_observes, annees_observation]
+      unite: personnes_annees
+      contraintes: ["> 0 la ou definie; NaN si nulle"]
+    - nom: n
+      description: "effectif present en debut d'annee t a l'age x"
+      format: matrice
+      unite: tetes
+    - nom: c
+      description: "censures = sorties en cours d'annee hors deces"
+      format: matrice
+      unite: tetes
+      disponibilite: "peut etre indisponible (justifie l'estimateur actuariel)"
+    - nom: tr
+      description: "troncatures = entrees en cours d'annee"
+      format: matrice
+      unite: tetes
+      disponibilite: "peut etre indisponible"
+
+  table_reference:
+    nom: q_ref
+    description: "table de mortalite prospective de reference, par sexe"
+    format: matrice
+    dimensions:
+      ages: [30, 130]
+      annees: [2007, 2060]
+    unite: probabilite_annuelle_de_deces
+    contraintes: ["0 < q <= 1", "q(130, t) = 1 pour tout t"]
+    retenue_dans_memoire: "IA 2013 (tables de place Institut des Actuaires, non publiques)"
+    alternatives_testees: ["INSEE 2007-2060 lissee", "TGH05/TGF05"]
+
+parametres:
+
+  - nom: z
+    etape: whittaker_henderson
+    role: "ordre des differences du critere de regularite S"
+    calibration: "essais; retenu z = 1"
+    valeur_memoire: 1
+    contraintes: "entier >= 1"
+
+  - nom: h
+    etape: whittaker_henderson
+    role: "poids fidelite/regularite dans M = F + h*S"
+    calibration: >
+      recherche pas a pas (dichotomie manuelle) entre h trop lisse et pas assez;
+      retenir le premier h validant le test du chi2 (courbe lissee ~ loi brute,
+      sommation bornee a 85 ans)
+    valeur_memoire: 6
+    contraintes: "> 0"
+
+  - nom: age_max_chi2
+    etape: whittaker_henderson
+    role: "age maximal de sommation du chi2 de validation du lissage"
+    calibration: "fixe (faible effectif au-dela)"
+    valeur_memoire: 85
+
+  - nom: x_range_fit
+    etape: positionnement
+    role: "plage d'ages de l'ajustement aux donnees"
+    calibration: >
+      x* = [max(min(x|L!=0), min(x_ref)); min(max(x|L!=0), max(x_ref))],
+      restreinte aux effectifs robustes (~90% de l'exposition)
+    valeur_memoire: [40, 85]
+
+  - nom: t_range_fit
+    etape: positionnement
+    role: "annees d'observation de l'ajustement"
+    calibration: "intersection donnees / table de reference; 2003-2006 reserves a la validation"
+    valeur_memoire: [2007, 2011]
+
+  - nom: SMR
+    etape: methode_1_smr
+    role: "coefficient multiplicatif unique applique a q_ref"
+    calibration: >
+      MV sous Poisson: SMR = somme(D) / somme(-L * ln(1 - q_ref)) sur (x*, t*);
+      variance ~ SMR/E; IC par methode de Byar
+    contraintes: "> 0; proche de 1 attendu"
+    par_sexe: true
+
+  - nom: alpha
+    etape: methode_2_logit
+    role: "pente de la relation logit(q) = alpha*logit(q_ref) + beta (ecart proportionnel uniforme)"
+    calibration: >
+      moindres carres (ponderation par l'exposition L annoncee) des logits observes
+      sur les logits de reference — cf. zone d'ombre Z2 de spec_model.md
+    contraintes: "proche de 1 attendu"
+    par_sexe: true
+
+  - nom: beta
+    etape: methode_2_logit
+    role: "ordonnee de la relation entre logits (ecart de tendance)"
+    calibration: "beta = y_bar - alpha * x_bar (MCO)"
+    par_sexe: true
+
+  - nom: p
+    etape: methode_3_derive_loess
+    role: "degre du polynome local"
+    calibration: "minimisation AIC = somme(deviance) + 2*nu, grille conjointe avec lambda"
+    valeur_memoire: {M: 2, F: 2}
+    contraintes: "entier dans {0..3}"
+
+  - nom: lambda
+    etape: methode_3_derive_loess
+    role: "taille de la fenetre Loess (nb d'observations); demi-fenetre h = (lambda-1)/2"
+    calibration: "minimisation AIC conjointe avec p"
+    valeur_memoire: {M: 33, F: 29}
+    contraintes: "entier impair >= p+2"
+
+  - nom: noyau_poids
+    etape: methode_3_derive_loess
+    role: "fonction de ponderation de la fenetre"
+    calibration: "choix repris de Planchet & Tomas"
+    valeur_memoire: "Epanechnikov: W(u) = 0.75*(1-u^2) si |u|<=1, 0 sinon"
+
+  - nom: x_close
+    etape: fermeture_table
+    role: "age de debut de la fermeture (Denuit-Goderniaux)"
+    calibration: "age maximisant le R2 de la regression de fermeture; divergence des residus au-dela"
+    valeur_memoire: 85
+
+  - nom: x_max
+    etape: fermeture_table
+    role: "age limite de fin de vie; contraintes q(x_max)=1 et dq/dx(x_max)=0"
+    calibration: "hypothese biologique"
+    valeur_memoire: 130
+
+  - nom: seuil_test
+    etape: tests_validation
+    role: "niveaux des tests statistiques"
+    valeur_memoire:
+      chi2_et_vraisemblance: "quantile 99.5%"
+      signes_runs_ic: "1.96 (95%)"
+
+  - nom: K_sim_taux
+    etape: erreur_estimation
+    role: "nb de simulations Monte-Carlo pour l'erreur des taux bruts (methodes SMR/Derive)"
+    valeur_memoire: 1000
+
+  - nom: K_sim_param
+    etape: erreur_estimation
+    role: "nb de simulations pour l'erreur des parametres (methode Logit)"
+    valeur_memoire: 10000
+
+  - nom: alpha_conf
+    etape: erreur_estimation
+    role: "seuil des intervalles et bandes de confiance"
+    valeur_memoire: 0.05
+
+  - nom: ev_partielle_config
+    etape: erreur_estimation
+    role: "parametrage des esperances de vie generationnelles partielles pour les bandes"
+    valeur_memoire:
+      taux_bruts: {x0: 60, n: 35, annees: [2007, 2011]}
+      parametres_logit: {x0: 40, n: 45, annees: [2007, 2011]}
+
+  - nom: seuil_smr_suivi
+    etape: suivi_dynamique
+    role: "seuil alpha% de variation du SMR global declenchant un repositionnement"
+    calibration: "non calibre dans le memoire — au choix du gestionnaire"
+    valeur_memoire: null
+
+hypotheses:
+  - id: H1
+    enonce: "forces de mortalite constantes par morceaux sur [x,x+1[ x [t,t+1[; q = 1 - exp(-phi), phi = -ln(1-q)"
+  - id: H2
+    enonce: "deces ~ Poisson(E * phi) (individus independants, approximation binomiale -> Poisson)"
+  - id: H3
+    enonce: "estimateur actuariel: censures/troncatures exposees une demi-annee; deces en fin d'annee"
+  - id: H4
+    enonce: "temps discret: ages et annees entiers; age = age atteint au 01/01 de l'annee"
+
+sorties:
+  table_finale:
+    format: "DataFrame long -> Excel/CSV"
+    cles: [sexe, methode, age, annee]
+    valeurs: [qx, phi_x, lx]
+    contraintes: ["q(130,t)=1", "continuite en x=85", "derives d'amelioration negatives"]
+  parametres_estimes: [SMR, IC_SMR, alpha, beta, p, lambda, AIC, h, z]
+  tests_validation: "DataFrame par sexe x methode (chi2, R2, MAPE, deviance, signes, runs, residus, SMR-test, vraisemblance)"
+  incertitude: [cv_xt, bornes_q_inf_sup, EV_centrale_inf_sup, delta_sup_inf]
+  suivi_dynamique: [SMR_t_historique, statistique_dixon, decision]

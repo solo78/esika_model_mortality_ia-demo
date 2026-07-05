@@ -1,0 +1,15 @@
+# Environnements virtuels
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Système
+.DS_Store
+
+# Sorties générées localement
+*.csv
+!specifications/*.csv
